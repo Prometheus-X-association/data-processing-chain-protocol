@@ -227,19 +227,22 @@ export class Node {
   }
 
   /**
-   * Processes pre chains if configured
+   * Processes pre chains if configured.
+   * Every pre chain is executed, and the results are returned in the same
+   * order as the pre chains of the config (a failed pre chain gives undefined).
    * @param {PipelineData} data - Data to be processed by the child chain
-   * @returns {Promise<void>}
+   * @returns {Promise<(Object | undefined)[]>} One result per non-empty pre chain
    * @private
    */
-  private async processPreChain(data?: PipelineData): Promise<Object | undefined> {
+  private async processPreChain(data?: PipelineData): Promise<(Object | undefined)[]> {
+    const pending: Promise<Object | undefined>[] = [];
     if (this.config && this.config.pre && Array.isArray(this.config.pre) && this.config.pre.length > 0) {
       //Split the config
       const supervisor = NodeSupervisor.retrieveService();
 
       if(this.config.pre){
         for(const preConfig of this.config.pre) {
-          if (preConfig.length > 0) {
+          if (Array.isArray(preConfig) && preConfig.length > 0) {
             const updatedRemoteConfigs: NodeConfig[] = preConfig.map(
               (config: NodeConfig & { targetId: string | undefined; }, index: number) => {
                 let nextConfig: string | ServiceConfig | undefined =
@@ -275,11 +278,12 @@ export class Node {
                 return nodeConfig;
               },
             );
-            return await supervisor.broadcastNodePreSignal(updatedRemoteConfigs, data);
+            pending.push(supervisor.broadcastNodePreSignal(updatedRemoteConfigs, data));
           }
         }
       }
     }
+    return await Promise.all(pending);
   }
 
   /**
@@ -304,18 +308,21 @@ export class Node {
       try {
         //execute pre config
         // at each node at execution the node will configure the subchain
-        if (this.config && this.config.pre && this.config?.pre?.length > 0) {
+        // a resumed node already holds the pre chains data from its first run
+        if (!isResuming && this.config && this.config.pre && this.config?.pre?.length > 0) {
           Logger.info(`child chain found in node: ${this.id}`);
-          const preData: any = await this.processPreChain(data);
+          const preResults: any[] = await this.processPreChain(data);
           //TODO use function that generate this information from the chainconfig
           if(data.additionalData && data.additionalData.length > 0) {
-            data.additionalData.push(preData);
+            data.additionalData.push(...preResults);
           } else {
             const tmpData = data;
             data = {};
             data.additionalData = [];
             data.origin = tmpData;
-            data.additionalData.push(preData?.data ??  preData);
+            for (const preData of preResults) {
+              data.additionalData.push(preData?.data ??  preData);
+            }
           }
         }
 
